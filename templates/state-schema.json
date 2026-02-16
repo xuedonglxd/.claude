@@ -1,0 +1,27 @@
+{
+  "version": 2,
+  "projectId": "",
+  "phase": "not_started",
+  "phaseStatus": "in_progress",
+  "activeTaskId": null,
+  "activeAgent": null,
+  "lock": {
+    "holder": null,
+    "acquiredAt": null,
+    "sessionId": null
+  },
+  "artifacts": {
+    "user_req": { "exists": false, "version": 0, "updatedAt": null },
+    "prd": { "exists": false, "version": 0, "confirmedByUser": false, "updatedAt": null },
+    "system_design": { "exists": false, "version": 0, "confirmedByUser": false, "updatedAt": null },
+    "tasks": { "exists": false, "total": 0, "updatedAt": null },
+    "progress": { "exists": false, "updatedAt": null }
+  },
+  "stats": {
+    "pending": 0,
+    "in_progress": 0,
+    "completed": 0,
+    "verified": 0
+  },
+  "history": []
+}

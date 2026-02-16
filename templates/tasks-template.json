@@ -1,0 +1,24 @@
+{
+  "project": {
+    "name": "",
+    "type": "web-app",
+    "techStack": [],
+    "description": ""
+  },
+  "tasks": [
+    {
+      "id": 1,
+      "category": "infrastructure",
+      "title": "",
+      "description": "",
+      "priority": "high",
+      "estimatedComplexity": "medium",
+      "dependencies": [],
+      "verificationSteps": [],
+      "status": "pending",
+      "assignedTo": null,
+      "completedAt": null,
+      "verifiedAt": null
+    }
+  ]
+}
