@@ -1,0 +1,321 @@
+{
+  "project": {
+    "name": "OOBT_TEAM",
+    "version": "v0.1",
+    "type": "electron-desktop-app",
+    "techStack": [
+      "Electron",
+      "React",
+      "TypeScript",
+      "SQLite",
+      "OpenRouter"
+    ],
+    "description": "Multi-agent AI assistant desktop application with workspace-bound file operations and streaming chat interface"
+  },
+  "tasks": [
+    {
+      "id": 1,
+      "category": "infrastructure",
+      "title": "基础架构搭建：Electron + React + TypeScript + SQLite + IPC + 日志系统",
+      "description": "完整初始化 Electron 桌面应用项目，包含：\n- Electron 28+ 主进程和渲染进程分离架构\n- React 18 + TypeScript 5 + Vite 构建配置\n- SQLite 数据库初始化（better-sqlite3）和 schema migration 机制（version 1）\n- IPC 通信框架（contextBridge + 安全 API 暴露）\n- Pino 日志系统（前后端分离，日志轮转，保留 7 天）\n- 4 栏布局基本框架（主 Tab 栏 + Session 列表 + Chat 区域 + Files Tab）\n- Ant Design 5 集成和主题配置\n\n技术要点：\n- 数据库文件路径：{用户数据目录}/oobt_team/data.db\n- IPC 使用 invoke/handle 模式（双向通信）\n- 日志分前端（renderer）和后端（main），统一格式\n- Migration 启动时自动检测并执行（001_initial.sql）\n\n验收标准：\n- 应用成功启动，显示 4 栏空白布局\n- 数据库自动创建并完成 migration（schema_version = 1）\n- IPC 测试频道（echo）正常通信\n- 日志文件正常写入到 {用户数据目录}/oobt_team/logs/\n- 前端可调用 IPC API（window.electron.invoke）",
+      "priority": "high",
+      "estimatedComplexity": "high",
+      "dependencies": [],
+      "verificationSteps": [
+        "npm install && npm run dev 成功启动应用",
+        "应用窗口显示 4 栏布局（主 Tab 栏 60px + Session 列表 240px + Chat 区域自适应 + Files Tab 280px）",
+        "数据库文件创建成功（检查 {用户数据目录}/oobt_team/data.db 存在）",
+        "数据库包含所有表：schema_migrations, providers, models, sessions, messages, message_parts",
+        "IPC 测试：前端调用 window.electron.invoke('test:echo', 'hello') 返回 'hello'",
+        "日志文件存在：backend-YYYY-MM-DD.log 和 frontend-YYYY-MM-DD.log",
+        "日志内容包含启动日志（应用启动时间、数据库初始化、IPC 注册）",
+        "控制台无严重错误（允许 dev 模式下的警告）"
+      ],
+      "status": "verified",
+      "completedAt": "2026-02-18T08:14:00Z",
+      "verifiedAt": "2026-02-18T10:15:00Z"
+    },
+    {
+      "id": 2,
+      "category": "feature",
+      "title": "配置管理：Provider/Model 配置界面 + 数据持久化 + API Key 加密",
+      "description": "实现 Provider 和 Model 的完整配置管理功能：\n- Provider 配置页面（设置 Tab）：添加/编辑/删除 OpenRouter Provider（v0.1 仅支持 OpenRouter）\n- Model 配置页面：为 Provider 添加/编辑/删除模型（配置 temperature 0-2, max_tokens 1-200000）\n- API Key 使用 AES-256 加密存储（crypto 模块）\n- Provider/Model 数据持久化到 SQLite（providers 和 models 表）\n- 设置页面 UI（左右分栏：Provider 列表 30% + 模型列表 70%）\n\n技术要点：\n- IPC 频道：config:get-providers, config:save-provider, config:get-models, config:save-model, config:delete-provider, config:delete-model\n- Service 层：ConfigService（业务逻辑）+ ProviderRepository/ModelRepository（数据访问）\n- 加密：CryptoService.encrypt/decrypt（AES-256-CBC，密钥存储在环境变量 APP_SECRET）\n- UI 组件：SettingsPage, ProviderList, ProviderForm, ModelList, ModelForm\n- Zustand store：configStore（providers, models, selectedProviderId）\n\n验收标准：\n- 点击主 Tab 栏设置按钮进入设置页面\n- 可添加 OpenRouter Provider（预填 base_url: https://openrouter.ai/api/v1）\n- API Key 输入后保存为加密格式（数据库中存储的是密文）\n- API Key 保存后无法查看（编辑时显示为星号，可重新输入）\n- 可为 Provider 添加模型（名称、temperature 滑块 0-2、max_tokens 输入框）\n- 模型列表显示所有已配置模型（名称、温度、max_tokens）\n- 删除 Provider 时级联删除关联的模型（外键约束生效）\n- 配置数据持久化（重启应用后配置仍存在）\n- 表单验证：Provider name/api_key/base_url 必填，temperature 0-2，max_tokens > 0",
+      "priority": "high",
+      "estimatedComplexity": "medium",
+      "dependencies": [
+        1
+      ],
+      "verificationSteps": [
+        "主 Tab 栏显示设置图标（底部），点击进入设置页面",
+        "设置页面左侧显示 Provider 列表（空状态提示'添加 Provider'）",
+        "点击 Add Provider 按钮弹出表单（Name, Base URL, API Key）",
+        "Base URL 预填 https://openrouter.ai/api/v1",
+        "填写 Name='Test Provider', API Key='sk-test-123456'，保存成功",
+        "数据库 providers 表新增记录（api_key 字段为密文，不等于 'sk-test-123456'）",
+        "选中 Provider 后右侧显示模型列表（空状态）",
+        "点击 Add Model 按钮弹出表单（Model Name, Temperature 滑块, Max Tokens 输入框）",
+        "添加模型：Name='anthropic/claude-3.5-sonnet', Temperature=1.0, Max Tokens=4096",
+        "模型列表显示新增模型（名称、温度、max_tokens）",
+        "重启应用后配置仍存在（数据持久化成功）",
+        "删除 Provider 后关联的模型自动删除（级联删除）"
+      ],
+      "status": "verified",
+      "completedAt": "2026-02-18T08:45:00Z",
+      "verifiedAt": "2026-02-18T10:40:00Z"
+    },
+    {
+      "id": 3,
+      "category": "feature",
+      "title": "Session 创建与管理：Workspace 绑定 + Session 列表 + 切换 Session + 切换模型",
+      "description": "实现 Session 的完整生命周期管理：\n- Session 创建对话框（选择 workspace 文件夹 + 选择模型）\n- Session 列表展示（按时间倒序，显示标题/时间/模型名称）\n- Session 切换（点击列表项切换当前 Session）\n- Session 内切换模型（Chat 区域顶部下拉框）\n- Session 数据持久化（sessions 表，ULID 作为主键）\n- Session 列表收起/展开功能\n\n技术要点：\n- IPC 频道：session:create, session:list, session:switch, session:update-model\n- Service 层：SessionService + SessionRepository\n- Workspace 选择：使用 Electron dialog.showOpenDialog（目录选择模式）\n- Session 标题：默认新对话，首条用户消息后更新为消息前 30 字符\n- UI 组件：SessionList, CreateSessionDialog, ChatTopBar\n- Zustand store：sessionStore（sessions, currentSessionId, isSessionListCollapsed）\n\n验收标准：\n- Session 列表顶部显示加号按钮（全宽，蓝色背景）\n- 点击加号按钮弹出创建对话框（宽度 480px，居中）\n- 对话框包含 Workspace 字段（点击选择按钮弹出系统文件夹选择器）\n- 对话框包含模型选择下拉框（列出所有已配置模型）\n- 选择 workspace 后文本框显示完整路径（hover 时 tooltip 显示路径）\n- 未选择 workspace 或模型时创建按钮禁用\n- 创建成功后对话框关闭，Session 出现在列表顶部（高亮显示）\n- Session 列表项显示：标题（14px 加粗）、时间（12px 灰色）、模型名称（12px）\n- 点击 Session 项切换到该 Session（当前 Session 有高亮背景）\n- Session 列表可收起（点击右上角叉图标），收起后显示展开按钮\n- Chat 区域顶部显示当前模型名称（点击展开下拉菜单）\n- 切换模型后立即生效（下次对话使用新模型）\n- Session 数据持久化（重启应用后 Session 列表仍存在）",
+      "priority": "high",
+      "estimatedComplexity": "medium",
+      "dependencies": [
+        1,
+        2
+      ],
+      "verificationSteps": [
+        "Session 列表显示加号按钮（无 Session 时仅显示此按钮）",
+        "点击加号按钮弹出创建对话框",
+        "点击 workspace 选择按钮弹出系统文件夹选择器",
+        "选择文件夹后文本框显示完整路径（如 /Users/test/workspace）",
+        "模型下拉框列出所有已配置模型（至少有一个模型才能继续）",
+        "选择模型后点击创建按钮，对话框关闭",
+        "Session 列表顶部出现新 Session（标题='新对话', 时间=刚刚, 模型名称=所选模型）",
+        "新创建的 Session 自动高亮（当前激活状态）",
+        "数据库 sessions 表新增记录（id=ULID, workspace_path=所选路径, current_model_id=所选模型 ID）",
+        "创建第二个 Session，点击列表中的第一个 Session 切换",
+        "切换成功（第一个 Session 高亮，第二个 Session 取消高亮）",
+        "Chat 区域顶部显示当前模型名称（点击展开下拉菜单，列出所有模型）",
+        "切换模型后 Chat 顶部显示新模型名称",
+        "数据库 sessions 表 current_model_id 字段更新为新模型 ID",
+        "点击 Session 列表右上角叉图标收起列表（宽度变为 0）",
+        "Session 列表收起后 Chat 区域左侧边缘显示展开按钮（浮动）",
+        "点击展开按钮恢复 Session 列表（宽度恢复为 240px）",
+        "重启应用后 Session 列表仍存在（数据持久化成功）"
+      ],
+      "status": "verified",
+      "completedAt": "2026-02-18T11:15:00Z",
+      "verifiedAt": "2026-02-18T11:10:00Z"
+    },
+    {
+      "id": 4,
+      "category": "feature",
+      "title": "流式对话系统：用户消息发送 + LLM 流式调用 + Thinking/Answer 渲染 + 消息持久化",
+      "description": "实现核心的流式对话交互功能：\n- 用户消息输入和发送（输入框 + 发送按钮）\n- Agent Loop 核心逻辑（发送消息 → LLM 流式响应 → 解析 thinking/answer → 持久化）\n- 流式消息渲染（Thinking 自动展开/折叠，Answer Markdown 渲染 + 代码高亮）\n- 消息持久化（messages 和 message_parts 表，Upsert 逻辑）\n- 消息历史加载（切换 Session 时加载历史消息）\n\n技术要点：\n- IPC 频道：message:send（启动 Agent Loop），message:stream（Main → Renderer 流式事件），message:list（加载历史）\n- Agent Loop：AgentLoop 类（loopId, AbortController, inMemoryMessages）\n- LLM 调用：OpenAI SDK + OpenRouter API（streaming: true）\n- 流式解析：StreamParser（解析 SSE 流，区分 thinking/answer/tool_use）\n- 消息构建：MessageBuilder（Upsert 逻辑，partSeq 管理）\n- UI 组件：MessageInput, MessageList, UserMessage, AssistantMessage, ThinkingPart, AnswerPart\n- Markdown 渲染：react-markdown + rehype-highlight + highlight.js\n- Zustand store：messageStore（messages, streamingMessageId）\n\n验收标准：\n- Chat 区域底部显示输入框（border 1px 灰色，圆角 8px）\n- 输入框右侧显示发送按钮（48x48px 圆形，蓝色背景，箭头图标）\n- 空输入时发送按钮禁用（灰色背景，不可点击）\n- 输入文本后发送按钮启用（蓝色背景，可点击）\n- 点击发送按钮或按 Cmd/Ctrl+Enter 发送消息\n- 用户消息立即出现在消息区（右对齐，白色背景，圆角 8px）\n- 用户消息显示发送时间（HH:mm 格式，12px 灰色）\n- 发送按钮变为中断按钮（红色背景，停止图标）\n- AI 开始响应，消息区出现 AI 消息容器（左对齐，浅蓝背景）\n- Thinking 部分流式渲染（斜体，灰色文本，逐字显示）\n- Thinking 完成后自动折叠（显示> Thinking...标签，点击可展开）\n- Answer 部分流式渲染（Markdown 格式，逐字显示）\n- Answer 支持代码高亮（代码块右上角有复制按钮）\n- 消息完成后自动滚动到底部\n- 中断按钮恢复为发送按钮\n- 消息持久化到数据库（messages 表 role=user/assistant，message_parts 表存储每个 part）\n- 切换 Session 后加载历史消息（消息区显示完整历史）\n- 刷新应用后消息历史仍存在（数据持久化成功）",
+      "priority": "high",
+      "estimatedComplexity": "high",
+      "dependencies": [
+        1,
+        2,
+        3
+      ],
+      "verificationSteps": [
+        "Chat 区域底部显示输入框和发送按钮",
+        "输入'你好，请介绍一下你自己'",
+        "点击发送按钮，用户消息立即出现在消息区（右对齐）",
+        "发送按钮变为中断按钮（红色背景，停止图标）",
+        "AI 消息容器出现（左对齐，浅蓝背景）",
+        "Thinking 部分流式渲染（逐字显示，斜体灰色）",
+        "Thinking 完成后自动折叠（显示> Thinking...）",
+        "点击折叠区域展开 Thinking 内容（完整显示）",
+        "Answer 部分流式渲染（Markdown 格式，逐字显示）",
+        "Answer 包含代码块时有语法高亮（如 JavaScript 代码）",
+        "代码块右上角显示复制按钮（点击后显示已复制提示）",
+        "消息完成后中断按钮恢复为发送按钮",
+        "消息区自动滚动到最新消息",
+        "数据库 messages 表新增 2 条记录（role=user 和 role=assistant）",
+        "数据库 message_parts 表包含所有 part（user_query, thinking, answer）",
+        "发送第二条消息'1+1=?'，AI 正确回复",
+        "切换到另一个 Session 后再切换回来，历史消息完整显示",
+        "刷新应用（Cmd+R）后消息历史仍存在"
+      ],
+      "status": "verified",
+      "completedAt": "2026-02-18T12:00:00Z",
+      "verifiedAt": "2026-02-18T13:55:00Z"
+    },
+    {
+      "id": 5,
+      "category": "feature",
+      "title": "工具系统：Read/Write/Edit/Bash 工具 + Workspace 沙箱 + Tool Use/Result 渲染",
+      "description": "实现 AI 调用文件操作工具的完整功能：\n- 工具注册表（ToolRegistry）：Read, Write, Edit, Bash 工具\n- 工具执行逻辑（workspace 范围限制，路径验证）\n- Bash 工具沙箱（cwd 限制，超时控制，中断支持）\n- Tool Use 和 Tool Result 消息渲染（折叠/展开，参数 JSON 格式化）\n- Agent Loop 集成工具调用（tool_use → execute → tool_result → 下一轮）\n\n技术要点：\n- 工具接口：Tool.execute(params, context) → ToolResult\n- ToolContext：workspacePath, abortSignal\n- 路径验证：PathValidator.isWithinWorkspace（检测两个点等绕过）\n- Bash 沙箱：child_process.spawn（cwd=workspace, timeout=30s, signal=abortSignal）\n- Read 工具：fs.readFile（限制 1MB，路径验证）\n- Write 工具：fs.writeFile（创建目录，路径验证）\n- Edit 工具：字符串替换（old_string → new_string）\n- UI 组件：ToolUsePart, ToolResultPart\n- Agent Loop：executeTools 方法（循环调用工具，记录 tool_result）\n\n验收标准：\n- 发送消息读取当前目录的 package.json 文件内容\n- AI 回复包含 Tool Use 消息（工具名称=Read，参数摘要显示 file_path）\n- 点击 Tool Use 卡片展开参数详情（JSON 格式化，缩进 2 空格）\n- Tool Result 消息显示文件内容（等宽字体，保留原始格式）\n- Tool Result 右上角有复制按钮（点击复制全部内容）\n- 发送消息创建一个新文件 test.txt，内容为 Hello World\n- AI 调用 Write 工具（Tool Use 显示 file_path=test.txt，content=Hello World）\n- Tool Result 显示文件写入成功或类似提示\n- Workspace 目录下出现 test.txt 文件（内容为 Hello World）\n- 发送消息将 test.txt 的 Hello 替换为 Hi\n- AI 调用 Edit 工具（old_string=Hello，new_string=Hi）\n- Tool Result 显示替换成功，test.txt 内容变为 Hi World\n- 发送消息执行 ls -la 命令\n- AI 调用 Bash 工具（command=ls -la）\n- Tool Result 显示命令输出（文件列表，等宽字体）\n- 发送消息读取 workspace 外部的文件 /etc/passwd\n- AI 调用 Read 工具，Tool Result 显示错误路径超出 workspace 范围\n- 发送消息执行 cd 两个点 && ls（尝试逃逸 workspace）\n- Bash 工具检测到路径逃逸，Tool Result 显示错误\n- Bash 命令超时测试：发送执行 sleep 60，30 秒后自动超时（Tool Result 显示超时错误）",
+      "priority": "high",
+      "estimatedComplexity": "high",
+      "dependencies": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "verificationSteps": [
+        "发送'读取 package.json 文件'，AI 调用 Read 工具",
+        "Tool Use 消息显示工具名称='Read', 参数摘要='file_path: package.json'",
+        "点击展开参数详情（JSON 格式化）",
+        "Tool Result 显示 package.json 文件内容（等宽字体，保留缩进）",
+        "发送'创建 test.txt，内容 Hello World'，AI 调用 Write 工具",
+        "Workspace 目录下出现 test.txt 文件（检查文件存在）",
+        "cat test.txt 显示内容为'Hello World'",
+        "发送'将 test.txt 的 Hello 替换为 Hi'，AI 调用 Edit 工具",
+        "cat test.txt 显示内容为'Hi World'（替换成功）",
+        "发送'执行 ls -la'，AI 调用 Bash 工具",
+        "Tool Result 显示命令输出（包含 test.txt 文件）",
+        "发送'读取 /etc/passwd'，Tool Result 显示错误'路径超出 workspace 范围'",
+        "发送'执行 cd 两个点 && ls'，Tool Result 显示错误（路径逃逸检测）",
+        "发送'执行 sleep 60'，30 秒后 Tool Result 显示超时错误",
+        "所有工具调用消息持久化（数据库包含 tool_use 和 tool_result part）"
+      ],
+      "status": "pending"
+    },
+    {
+      "id": 6,
+      "category": "feature",
+      "title": "中断机制：AbortController + Loop ID 竞争处理 + 中断标记",
+      "description": "实现用户中断 AI 响应的完整机制：\n- 中断按钮状态切换（发送 → 中断 → 正在中断）\n- Agent Loop 中断支持（AbortController.abort()）\n- Loop ID 竞争处理（新消息覆盖旧 loopId，旧 loop 放弃持久化）\n- LLM 和工具执行中断（传递 abortSignal）\n- 中断后消息标记（末尾显示已中断）\n- Finally 块确保持久化（检查 loop_id 是否匹配）\n\n技术要点：\n- IPC 频道：message:interrupt（触发中断）\n- Agent Loop：AbortController + abortSignal 传递\n- Session.loop_id：记录当前活跃 loop id\n- 中断检测：每个 iteration 开始时检查 signal.aborted\n- 持久化逻辑：finally 块中检查 session.loop_id === this.loopId\n- UI 状态：按钮状态（send/interrupt/interrupting）\n\n验收标准：\n- 发送一条需要 AI 长时间思考的消息（如写一篇 1000 字的文章）\n- AI 开始响应，发送按钮变为中断按钮（红色背景，停止图标）\n- 在 Thinking 流式输出过程中点击中断按钮\n- 按钮立即变为正在中断状态（禁用，不可点击）\n- AI 响应停止（Thinking 或 Answer 停止增长）\n- 消息末尾显示已中断标记（灰色，斜体）\n- 按钮恢复为发送按钮（蓝色背景，箭头图标）\n- 中断前的内容保留（Thinking 和 Answer 已输出部分可见）\n- 数据库包含中断的消息（message_parts 包含 thinking/answer 部分加已中断标记）\n- 用户可继续发送新消息（中断后立即可用）\n- 测试竞争场景：中断后立即发送新消息（不等持久化完成）\n- 旧 loop 的 finally 块执行时检测到 loop_id 不匹配，放弃持久化\n- 新 loop 正常执行和持久化\n- 数据库仅包含新消息（旧消息未持久化）\n- 工具执行中断测试：AI 调用 Bash 工具执行长时间命令（如 sleep 100），中断后命令停止",
+      "priority": "high",
+      "estimatedComplexity": "medium",
+      "dependencies": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "verificationSteps": [
+        "发送'写一篇 1000 字的科技文章'",
+        "AI 开始响应，发送按钮变为中断按钮（红色背景）",
+        "Thinking 流式输出中点击中断按钮",
+        "按钮立即变为'正在中断...'（禁用状态）",
+        "AI 响应停止（Thinking 不再增长）",
+        "消息末尾显示'已中断'标记",
+        "按钮恢复为发送按钮（蓝色背景，可点击）",
+        "已输出的 Thinking 内容保留（可展开查看）",
+        "数据库 message_parts 表包含中断的消息（内容包含已中断）",
+        "发送新消息'1+1=?'，AI 正常回复（中断后立即可用）",
+        "测试竞争场景：发送'计算 1 到 100000 的总和'",
+        "AI 开始响应，立即点击中断",
+        "不等中断完成（小于 100ms），立即发送新消息'Hello'",
+        "观察数据库：旧消息（计算总和）未持久化或标记为已放弃",
+        "新消息（Hello）正常持久化并显示 AI 回复",
+        "工具中断测试：发送'执行 sleep 100'",
+        "AI 调用 Bash 工具，点击中断按钮",
+        "Bash 命令停止执行（进程被 kill）",
+        "Tool Result 显示命令已中断或类似提示"
+      ],
+      "status": "pending"
+    },
+    {
+      "id": 7,
+      "category": "feature",
+      "title": "Files Tab 与 UI 完善：文件树展示 + 自动刷新 + 输入框高度调整 + Session 标题自动生成",
+      "description": "实现 Files Tab 文件树展示和 UI 细节完善：\n- Files Tab 文件树组件（展示当前 Session workspace 的文件结构）\n- 文件树交互（文件夹展开/收起，默认 1 级深度）\n- 文件树自动刷新（AI 执行文件操作后刷新，使用 chokidar 监听）\n- 输入框高度拖拽调整（最小 60px，最大 400px）\n- Session 标题自动生成（首条用户消息前 30 字符）\n- UI 细节优化（hover 状态、loading 动画、空状态提示）\n\n技术要点：\n- IPC 频道：file:get-tree（获取文件树），file:watch-change（文件变更通知）\n- FileService：getFileTree（递归读取目录，限制深度），watchWorkspace（chokidar 监听）\n- 文件监听：chokidar.watch（忽略隐藏文件，防抖 500ms）\n- UI 组件：FileTree（递归渲染），FileNode（文件夹/文件图标）\n- 输入框高度：可拖拽分隔线（React DnD 或原生 resize）\n- Session 标题：首条消息发送后自动更新（截取前 30 字符）\n\n验收标准：\n- Files Tab 显示当前 Session workspace 的文件树（默认 1 级深度）\n- 文件夹显示展开图标（大于箭头），文件无图标\n- 点击文件夹展开图标，展开下一级（大于变为下箭头）\n- 文件树可滚动（文件数超过屏幕高度时）\n- 文件夹/文件图标清晰区分（文件夹图标，文件图标）\n- 发送消息让 AI 创建新文件（如创建 newfile.txt）\n- AI 执行 Write 工具后 Files Tab 自动刷新（小于 500ms）\n- 新文件出现在文件树中（高亮显示 2 秒）\n- 发送消息让 AI 删除文件（如删除 test.txt）\n- AI 执行 Bash 工具（rm test.txt）后 Files Tab 自动刷新\n- test.txt 从文件树中消失\n- 输入框底部显示拖拽手柄（图标或分隔线）\n- 拖拽分隔线向上调整输入框高度（最小 60px，最大 400px）\n- 输入框高度记忆（刷新后保持用户设置的高度）\n- 创建新 Session，发送首条消息你好我想学习 Python\n- 消息发送后 Session 标题自动更新为你好我想学习 Python（30 字符内）\n- Session 列表显示更新后的标题（不再是新对话）\n- 切换 Session 时无文件树时显示空状态提示未选择 workspace\n- 所有按钮有 hover 状态（背景色加深，鼠标指针变为 pointer）",
+      "priority": "medium",
+      "estimatedComplexity": "medium",
+      "dependencies": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "verificationSteps": [
+        "Files Tab 显示当前 workspace 文件树（默认 1 级深度）",
+        "文件夹有展开图标（大于箭头），点击展开下一级",
+        "文件树可滚动（文件数大于20时测试）",
+        "发送'创建 newfile.txt，内容 test'，AI 执行 Write 工具",
+        "Files Tab 自动刷新（小于500ms），newfile.txt 出现",
+        "新文件高亮显示（2 秒后恢复正常）",
+        "发送'删除 newfile.txt'，AI 执行 Bash 工具（rm）",
+        "Files Tab 自动刷新，newfile.txt 消失",
+        "输入框底部显示拖拽分隔线（鼠标 hover 时显示）",
+        "拖拽分隔线向上，输入框高度增加（最大 400px）",
+        "拖拽分隔线向下，输入框高度减少（最小 60px）",
+        "刷新应用（Cmd+R），输入框高度保持用户设置值",
+        "创建新 Session，发送首条消息'你好，我想学习 Python 编程'",
+        "消息发送后 Session 列表中该 Session 标题更新为'你好，我想学习 Python 编程'",
+        "Session 标题超过 30 字符时截断（如'这是一条非常非常长的消息内容...'）",
+        "切换到无 workspace 的 Session（测试用），Files Tab 显示空状态'未选择 workspace'",
+        "所有按钮（发送、中断、加号、设置）有 hover 状态（背景色加深）",
+        "文件树节点有 hover 状态（背景色变浅灰色）"
+      ],
+      "status": "pending"
+    },
+    {
+      "id": 8,
+      "category": "test",
+      "title": "E2E 测试与用户验收：完整流程测试 + 性能验证 + 错误处理验证",
+      "description": "完整的端到端测试和用户验收测试：\n- E2E 测试覆盖：Provider 配置 → 创建 Session → 发送消息 → 工具调用 → 中断 → 文件树刷新\n- 性能验证：应用启动时间（小于3秒），Session 切换（小于500ms），流式渲染延迟（小于50ms）\n- 错误处理验证：网络中断、API 错误、数据库错误、文件权限错误\n- 边界情况测试：空输入、超长消息、大文件读取、Session 数量上限\n- 数据持久化测试：配置数据、Session 数据、消息历史、输入框高度\n- 安全测试：API Key 加密、Workspace 路径逃逸、Bash 命令过滤\n\n技术要点：\n- E2E 框架：Playwright（Electron 模式）\n- 测试覆盖：所有核心功能的完整流程\n- 性能测试：使用 performance.now() 测量关键操作耗时\n- 错误注入：模拟网络错误、API 错误、文件系统错误\n- 数据清理：每个测试前清空数据库（使用测试数据库）\n\n验收标准：\n- E2E 测试脚本覆盖完整流程（Provider 配置 → 对话 → 中断 → 文件操作）\n- 应用启动时间小于3秒（冷启动，使用秒表测量）\n- Session 切换响应时间小于500ms（消息数小于100时）\n- 流式渲染延迟小于50ms（目测无明显卡顿）\n- 网络中断测试：断网后发送消息，显示错误提示网络连接失败\n- API 错误测试：使用错误的 API Key，显示API认证失败\n- 数据库错误测试：删除数据库文件后启动应用，自动重建数据库\n- 文件权限错误测试：选择无读权限的 workspace，显示无法访问该目录\n- 空输入测试：输入框为空时发送按钮禁用\n- 超长消息测试：输入 10000 字消息，消息区正常显示（可滚动）\n- 大文件读取测试：AI 读取大于1MB 文件，Tool Result 显示文件过大\n- Session 数量上限测试：创建 100 个 Session，列表可滚动，性能正常\n- 配置数据持久化：重启应用后 Provider/Model 配置仍存在\n- Session 数据持久化：重启应用后 Session 列表和消息历史仍存在\n- 输入框高度持久化：重启应用后输入框高度保持用户设置值\n- API Key 加密测试：数据库中 api_key 字段为密文（不等于原始值）\n- Workspace 逃逸测试：AI 尝试读取 workspace 外部文件，Tool Result 显示错误\n- Bash 命令过滤测试：AI 尝试执行 rm -rf /，Tool Result 显示警告（v0.1 仅警告）\n- 所有测试通过（成功率大于95%）",
+      "priority": "medium",
+      "estimatedComplexity": "medium",
+      "dependencies": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "verificationSteps": [
+        "执行 E2E 测试脚本（npm run test:e2e）",
+        "测试覆盖：配置 Provider → 添加模型 → 创建 Session → 发送消息 → 中断 → 文件操作",
+        "所有 E2E 测试通过（成功率大于95%）",
+        "应用启动时间测试：冷启动小于3秒（使用秒表测量）",
+        "Session 切换测试：加载 50 条消息的 Session 小于500ms",
+        "流式渲染测试：观察 AI 回复，无明显卡顿（视觉连贯）",
+        "网络中断测试：断网后发送消息，显示错误提示",
+        "API 错误测试：使用错误 API Key，显示认证失败",
+        "数据库重建测试：删除 data.db 后启动应用，自动重建",
+        "文件权限测试：选择无权限 workspace，显示错误提示",
+        "空输入测试：输入框为空时发送按钮禁用（灰色）",
+        "超长消息测试：输入 10000 字消息，消息区可滚动",
+        "大文件读取测试：AI 读取大于1MB 文件，显示文件过大错误",
+        "Session 上限测试：创建 100 个 Session，列表可滚动，性能正常",
+        "配置持久化测试：重启应用，Provider/Model 配置仍存在",
+        "Session 持久化测试：重启应用，Session 列表和消息历史完整",
+        "输入框高度持久化测试：调整高度后重启，高度保持",
+        "API Key 加密测试：数据库 api_key 字段为密文",
+        "Workspace 逃逸测试：AI 读取 /etc/passwd，显示路径错误",
+        "Bash 过滤测试：AI 执行 rm -rf /，显示警告（v0.1 仅警告，不阻止）"
+      ],
+      "status": "pending"
+    }
+  ],
+  "metadata": {
+    "totalTasks": 8,
+    "estimatedTotalComplexity": "high",
+    "phases": [
+      {
+        "name": "Foundation",
+        "tasks": [
+          1
+        ],
+        "description": "基础设施搭建，包含 Electron + React + SQLite + IPC + 日志系统"
+      },
+      {
+        "name": "Core Features",
+        "tasks": [
+          2,
+          3,
+          4
+        ],
+        "description": "核心功能开发，包含配置管理、Session 管理、流式对话"
+      },
+      {
+        "name": "Advanced Features",
+        "tasks": [
+          5,
+          6
+        ],
+        "description": "高级功能开发，包含工具系统和中断机制"
+      },
+      {
+        "name": "Polish & Testing",
+        "tasks": [
+          7,
+          8
+        ],
+        "description": "UI 完善和端到端测试"
+      }
+    ]
+  }
+}

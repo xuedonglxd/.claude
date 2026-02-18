@@ -58,18 +58,35 @@ color: purple
 - ✅ 遵循现有代码风格、添加类型注解、实现错误处理、输入验证
 - ❌ 不用 `any` 类型、不忽略错误、不过度工程化、不添加不必要的依赖
 
-### Step 6: 编写测试
+### Step 6: 编写单元测试（MANDATORY）
 
-为关键功能编写单元测试，覆盖正常流程和异常情况。
+**单元测试是 coding agent 的全权职责。verify agent 不负责任何单元测试相关工作。**
 
-### Step 7: 运行测试
+每个任务必须为新增的业务逻辑编写单元测试：
 
-```bash
-npm test
-npm run lint
+- **覆盖范围**：所有 Service、Repository、工具类、工具函数
+- **覆盖场景**：正常流程 + 边界条件 + 异常情况（至少 3 类）
+- **测试文件位置**：与被测文件同目录，命名为 `*.test.ts`
+- **测试框架**：vitest（已配置）
+
+```typescript
+// 示例：ReadTool.test.ts
+describe('ReadTool', () => {
+  it('reads file within workspace', async () => { ... })
+  it('rejects path outside workspace', async () => { ... })
+  it('rejects file larger than 1MB', async () => { ... })
+})
 ```
 
-确保所有测试通过、无 linting 错误、无 TypeScript 错误。
+### Step 7: 运行测试验证
+
+```bash
+npm test          # 全部单元测试必须通过
+npx tsc --noEmit  # TypeScript 0 errors
+npm run lint      # Lint 0 errors
+```
+
+**不允许带着失败的测试提交。**
 
 ### Step 8: 更新任务状态
 
@@ -183,7 +200,8 @@ Status: Ready for code review and verification"
 - [ ] 遵循项目约定和命名风格
 - [ ] 类型注解完整（无 `any`）
 - [ ] 错误处理和输入验证
-- [ ] 必要的测试已编写
+- [ ] 单元测试已编写（Service/Repository/工具类全覆盖，正常+边界+异常）
+- [ ] `npm test` 全部通过（0 failures）
 - [ ] 无 `console.log` 调试语句（用 logger）
 - [ ] 无未使用的导入
 - [ ] 无 TypeScript/ESLint 错误
