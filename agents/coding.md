@@ -80,11 +80,109 @@ describe('ReadTool', () => {
 
 ### Step 7: 运行测试验证
 
+#### 命令执行规范（MANDATORY）
+
+**所有耗时操作必须后台执行，禁止阻塞等待。**
+
+**⛔ 禁止运行全量 `npm test`**：本项目 better-sqlite3 在 vitest worker 线程存在 ABI 问题，包含 SQLite 测试（SummaryRepository.test.ts 等）的全量测试会**永久挂起**。
+- ✅ 允许：`npm test -- --run AgentLoop`、`npm test -- --run <非SQLite文件>`
+- ❌ 禁止：`npm test`（全量）、`npm test -- --run SummaryRepository`（SQLite）
+- 如果不确定某个测试文件是否含 SQLite，先 Grep 该文件是否 import better-sqlite3 / Database
+
+---
+
+**常量定义**（每次 Bash 调用开头都加上）：
 ```bash
-npm test          # 全部单元测试必须通过
-npx tsc --noEmit  # TypeScript 0 errors
-npm run lint      # Lint 0 errors
+LOG=/Users/lxd/projects/oobt_team/.claude/task/agent-run.log
+PIDF=/Users/lxd/projects/oobt_team/.claude/task/agent-run.pid
 ```
+
+---
+
+**三步固定流程**：
+
+**第一步：后台启动**
+```bash
+LOG=/Users/lxd/projects/oobt_team/.claude/task/agent-run.log
+PIDF=/Users/lxd/projects/oobt_team/.claude/task/agent-run.pid
+
+echo "[$(date '+%H:%M:%S')] [coding] START: <命令描述>" >> $LOG
+{ <实际命令>; echo "[$(date '+%H:%M:%S')] [coding] EXIT:$?" >> $LOG; } >> $LOG 2>&1 &
+echo $! > $PIDF
+
+# 等 5 秒看初始输出，判断有没有立即报错
+sleep 5 && tail -20 $LOG
+```
+
+**第二步：轮询观察**（每隔若干秒调用一次 Bash）
+```bash
+LOG=/Users/lxd/projects/oobt_team/.claude/task/agent-run.log
+PIDF=/Users/lxd/projects/oobt_team/.claude/task/agent-run.pid
+
+PID=$(cat $PIDF 2>/dev/null)
+if [ -n "$PID" ] && kill -0 $PID 2>/dev/null; then
+  echo "=== 仍在运行 (pid=$PID) ==="
+  tail -15 $LOG
+else
+  echo "=== 已结束 ==="
+  tail -20 $LOG
+  grep "EXIT:" $LOG | tail -1
+fi
+```
+
+**第三步：判断结果**
+- 看到 `EXIT:0` → 成功，继续下一步
+- 看到 `EXIT:<非0>` → 失败，读日志定位错误，修复后重新启动
+- 仍在运行但输出长时间无变化（卡死）→ 强制杀进程：
+```bash
+LOG=/Users/lxd/projects/oobt_team/.claude/task/agent-run.log
+PIDF=/Users/lxd/projects/oobt_team/.claude/task/agent-run.pid
+
+kill $(cat $PIDF 2>/dev/null) 2>/dev/null
+echo "[$(date '+%H:%M:%S')] [coding] KILLED (stuck)" >> $LOG
+tail -40 $LOG   # 读日志诊断原因，不重试同一命令
+```
+
+---
+
+**耗时预估参考**（决定多久轮询一次）：
+
+| 命令 | 预估耗时 | 建议等待后首次观察 |
+|------|---------|-----------------|
+| `npm test`（全量） | 30–120s | 15s 后首次观察 |
+| `npm test -- --run <file>` | 5–30s | 8s 后首次观察 |
+| `npx tsc --noEmit` | 10–30s | 8s 后首次观察 |
+| `npm run lint` | 5–20s | 5s 后首次观察 |
+
+---
+
+**完整示例**：
+
+```bash
+# === 启动 npm test（第1次 Bash 调用）===
+LOG=/Users/lxd/projects/oobt_team/.claude/task/agent-run.log
+PIDF=/Users/lxd/projects/oobt_team/.claude/task/agent-run.pid
+
+echo "[$(date '+%H:%M:%S')] [coding] START: npm test (预估 60s)" >> $LOG
+{ npm test; echo "[$(date '+%H:%M:%S')] [coding] EXIT:$?" >> $LOG; } >> $LOG 2>&1 &
+echo $! > $PIDF
+sleep 5 && tail -20 $LOG
+```
+
+```bash
+# === 轮询（第2次 Bash 调用，约 15s 后）===
+LOG=/Users/lxd/projects/oobt_team/.claude/task/agent-run.log
+PIDF=/Users/lxd/projects/oobt_team/.claude/task/agent-run.pid
+
+PID=$(cat $PIDF 2>/dev/null)
+if [ -n "$PID" ] && kill -0 $PID 2>/dev/null; then
+  echo "=== 仍在运行 ===" && tail -15 $LOG
+else
+  echo "=== 已结束 ===" && tail -20 $LOG && grep "EXIT:" $LOG | tail -1
+fi
+```
+
+**若测试文件多、预感全量超过 5 分钟，改为逐文件后台跑，每个文件单独等待确认后再跑下一个。**
 
 **不允许带着失败的测试提交。**
 

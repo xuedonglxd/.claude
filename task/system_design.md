@@ -1659,3 +1659,531 @@ APP_SECRET=production-secret-key
 **创建时间**: 2026-02-17
 **创建者**: Architect Agent
 **对应 PRD**: Version 1.0
+
+---
+
+# 系统设计文档 v0.2 追加
+
+## 项目信息
+
+**设计版本**: 2.0
+**设计日期**: 2026-02-19
+**PRD 版本**: 2.0
+**基线版本**: v0.1（已完成，8 个任务全部 verified）
+
+---
+
+## v0.2 变更范围概览
+
+v0.2 是纯后端改造，不新增任何前端页面或 UI 组件。变更集中在：
+
+1. **F1 - System Prompt 通用化**：在 `AgentLoop.ts` 中新增 system prompt 构建逻辑，注入 workspace 路径。
+2. **F2 - Memory Compaction**：在 `AgentLoop.ts` 中新增 token 估算 + compaction 流程；新增 `SummaryRepository`；新增 DB migration v2。
+
+---
+
+## 架构变更说明
+
+### 现有架构关键点（v0.1 实际实现）
+
+通过代码审阅，v0.1 实际架构与设计文档存在以下差异，v0.2 设计以实际代码为准：
+
+1. **System Prompt**：当前 `AgentLoop.buildLLMMessages()` 不构建任何 system message，LLM 消息序列从第一条用户消息开始。
+2. **消息存储**：采用 `messages` + `message_parts` 双表结构（非单表 JSON），`content` 字段存储 JSON 字符串。
+3. **Migration**：由 `db/migrations/index.ts` 的 `runMigrations()` 函数处理，扫描 `migrations/` 目录下的 `*.sql` 文件按版本号排序执行。
+4. **LLMClient**：使用 OpenAI SDK，`streamChat()` 接受 `messages`、`config`、`onChunk` 回调、`signal`、`tools` 五个参数。无独立 system prompt 参数，system message 需通过 `messages` 数组中 `role: 'system'` 条目传入。
+5. **AgentLoop**：`run()` 方法内部维护 `agentMessages: LLMMessage[]`，在 agentic loop 中追加 tool_use/tool_result 消息对。
+
+---
+
+## F1 - System Prompt 通用化
+
+### 涉及文件改动
+
+#### 修改文件
+
+| 文件路径 | 改动类型 | 说明 |
+|---------|---------|------|
+| `electron-app/src/main/services/AgentLoop.ts` | 修改 | 新增 `buildSystemPrompt()` 方法；在 `buildLLMMessages()` 前将 system message 插入 `agentMessages` 首位 |
+
+#### 新增文件
+
+无新增文件（system prompt 为运行时字符串，不持久化）。
+
+### 改动详情
+
+**在 `AgentLoop.ts` 中新增私有方法 `buildSystemPrompt()`**：
+
+```typescript
+// electron-app/src/main/services/AgentLoop.ts
+
+private buildSystemPrompt(workspacePath: string): string {
+  return `You are a helpful AI assistant that can assist users with a wide variety of tasks including file operations, code analysis, information research, and general problem solving.
+
+## Available Tools
+
+- **Read**: Read the contents of a file within the workspace.
+- **Write**: Create or overwrite a file within the workspace.
+- **Edit**: Edit a file by replacing specific text content within the workspace.
+- **Bash**: Execute shell commands within the workspace directory.
+
+## Workspace
+
+Your current working workspace is: ${workspacePath}
+All file operations are restricted to this workspace directory.
+
+## Guidelines
+
+- Be honest, helpful, and safe in all interactions.
+- Do not perform destructive operations (such as deleting files or running harmful commands) unless explicitly requested by the user.
+- When unsure about an action, ask the user for clarification.
+- Provide clear explanations of what you are doing and why.`
+}
+```
+
+**在 `run()` 方法中，构建 `agentMessages` 时将 system message 置于首位**：
+
+```typescript
+// 在 run() 方法内，位于 buildLLMMessages() 之后、第一次 streamChat() 之前
+
+const systemPrompt = this.buildSystemPrompt(workspacePath)
+const agentMessages: LLMMessage[] = [
+  { role: 'system', content: systemPrompt },
+  ...llmMessages
+]
+```
+
+### 验收关键点
+
+- 发给 LLM 的第一条消息 `role === 'system'`，内容不含 "claude code"、"CLI" 等关键词。
+- 不同 Session 的 `workspacePath` 正确注入（通过 `session.workspace_path` 字段）。
+- `workspace_path` 为空时：`buildSystemPrompt('')` 仍正常返回，省略 workspace 路径描述行（实现时用条件判断）。
+
+---
+
+## F2 - Memory Compaction
+
+### 涉及文件改动
+
+#### 修改文件
+
+| 文件路径 | 改动类型 | 说明 |
+|---------|---------|------|
+| `electron-app/src/main/services/AgentLoop.ts` | 修改 | 新增 `estimateTokens()`、`runCompaction()`、`buildMessagesWithSummary()` 三个方法；在 `run()` 中 agentic loop 每次迭代前调用 compaction 检查 |
+| `electron-app/src/main/ipc/message.ts` | 修改 | 在构造 `AgentLoop` 时注入 `SummaryRepository` 依赖 |
+| `electron-app/src/main/index.ts` | 修改 | 实例化 `SummaryRepository` 并传入 `registerMessageHandlers` |
+
+#### 新增文件
+
+| 文件路径 | 说明 |
+|---------|------|
+| `electron-app/src/main/repositories/SummaryRepository.ts` | summaries 表的 CRUD 操作 |
+| `electron-app/src/main/repositories/SummaryRepository.test.ts` | SummaryRepository 单元测试 |
+| `electron-app/src/main/db/migrations/002_add_summaries.sql` | DB migration v2：新增 summaries 表及索引 |
+
+### 新增文件详情
+
+#### `002_add_summaries.sql`
+
+```sql
+-- 002_add_summaries.sql: Add summaries table for Memory Compaction
+-- Version 2
+
+CREATE TABLE IF NOT EXISTS summaries (
+  id                       INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id               TEXT    NOT NULL
+                             REFERENCES sessions(id) ON DELETE CASCADE,
+  covered_start_message_id TEXT    NOT NULL,
+  covered_end_message_id   TEXT    NOT NULL,
+  summary_text             TEXT    NOT NULL,
+  created_at               TEXT    NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_summaries_session_id
+  ON summaries(session_id);
+```
+
+文件放置路径：`electron-app/src/main/db/migrations/002_add_summaries.sql`
+
+Migration 机制（`runMigrations`）会在应用启动时自动检测版本号 2 尚未应用，执行上述 SQL，并在 `schema_migrations` 表插入 `(2, <timestamp>)`。
+
+#### `SummaryRepository.ts`
+
+```typescript
+// electron-app/src/main/repositories/SummaryRepository.ts
+
+import type Database from 'better-sqlite3'
+import type { Logger } from 'pino'
+
+export interface SummaryRow {
+  id: number
+  session_id: string
+  covered_start_message_id: string
+  covered_end_message_id: string
+  summary_text: string
+  created_at: string
+}
+
+export class SummaryRepository {
+  constructor(
+    private readonly db: Database.Database,
+    private readonly logger?: Logger
+  ) {}
+
+  /**
+   * Insert a new summary record.
+   */
+  create(params: {
+    sessionId: string
+    coveredStartMessageId: string
+    coveredEndMessageId: string
+    summaryText: string
+  }): SummaryRow
+
+  /**
+   * Get the most recent summary for a session (by created_at DESC, id DESC).
+   * Returns null if no summary exists.
+   */
+  getLatestBySession(sessionId: string): SummaryRow | null
+
+  /**
+   * Get all summaries for a session (ordered by created_at ASC).
+   */
+  getAllBySession(sessionId: string): SummaryRow[]
+}
+```
+
+### Memory Compaction 流程图
+
+```
+每次 AgentLoop.run() 的 agentic while-loop 迭代开始前：
+
+1. 读取当前 session 的所有历史消息（含 system prompt 字符串）
+   ↓
+2. estimateTokens(systemPrompt + agentMessages)
+   = Math.ceil(totalChars / 4)
+   ↓
+3. 判断：estimated_tokens >= maxTokens * 0.6 ？
+
+   [否] → 直接进行本轮 LLM 调用 (正常路径)
+
+   [是] → 触发 Compaction 流程
+          日志：[Compaction] Triggered. Session: {id}, estimated: {n}, max: {m}
+          ↓
+4. 确定压缩范围：
+   - 读取最新 summary（若有）→ 得到 covered_end_message_id
+   - 取该消息之后（或所有）的历史消息列表 = compressibleMessages
+   - 若 compressibleMessages.length <= 3 → 跳过压缩（消息太少），记录 WARN，直接继续
+   ↓
+5. 分割消息：
+   - toCompress = compressibleMessages[0 .. length-4]（排除最后 3 条）
+   - toKeep    = compressibleMessages[length-3 ..]（保留最后 3 条）
+   ↓
+6. 构建 compaction LLM 请求：
+   - system: "You are a summarization assistant..."
+   - user: [将 toCompress 的消息内容拼接为文本] + compaction_prompt
+   - 调用同一 LLMClient.streamChat()（同 session 的 model config，无工具）
+   ↓
+7. 收到 summary_text
+   ↓
+8. 持久化：SummaryRepository.create(...)
+   - covered_start = toCompress[0].id
+   - covered_end   = toCompress[last].id
+   日志：[Compaction] Done. Covered: {start} to {end}. Length: {chars} chars.
+   ↓
+9. 重新估算：回到步骤 1
+   - 若仍超限 且 压缩轮次 < 5 → 继续压缩（步骤 4）
+   - 若仍超限 且 压缩轮次 >= 5 → 强制从 agentMessages 截断最旧消息（内存层，不删库），记录 WARN，退出循环
+   - 若不超限 → 退出循环，继续正常 LLM 调用
+   ↓
+10. 构建最终 LLM 消息序列（buildMessagesWithSummary）
+    system message
+    + [System Reminder - Memory Summary] user message（若有 latest summary）
+    + toKeep（被覆盖范围内保留的最后 3 条）
+    + 未被覆盖的新消息
+    → 发给 LLM
+
+Compaction LLM 调用失败时：
+    记录 ERROR 日志，跳过本次压缩，continue 正常 iteration（不崩溃）
+```
+
+### 关键接口/函数签名
+
+所有新增方法均为 `AgentLoop` 类的私有方法，对外接口保持不变（`run()`、`interrupt()`、`getLoopId()`）。
+
+```typescript
+// electron-app/src/main/services/AgentLoop.ts
+
+// ── Token 估算 ──────────────────────────────────────────────────
+/**
+ * Estimate token count using character count / 4 approximation.
+ * Counts characters in system prompt + all message content.
+ */
+private estimateTokens(
+  systemPrompt: string,
+  messages: LLMMessage[]
+): number
+
+// ── 消息序列构建（含 Summary）───────────────────────────────────
+/**
+ * Build the LLM message array to send, injecting summary reminder
+ * if a summary exists for this session.
+ *
+ * Output order:
+ *   1. { role: 'system', content: systemPrompt }
+ *   2. { role: 'user', content: '[System Reminder - Memory Summary]\n...' }  <- only if summary exists
+ *   3. Messages in toKeep range (last 3 of covered range)
+ *   4. Remaining uncovered messages
+ */
+private buildMessagesWithSummary(
+  systemPrompt: string,
+  history: MessageWithParts[],
+  latestSummary: SummaryRow | null
+): LLMMessage[]
+
+// ── Compaction 核心 ─────────────────────────────────────────────
+/**
+ * Generate a summary for the compressible portion of history by
+ * calling the LLM (same session model config, no tools).
+ *
+ * @param toCompress - messages to be summarized (excludes last 3)
+ * @param llmConfig  - same LLM config as the current session
+ * @param signal     - abort signal (propagated from the loop)
+ * @returns summary text, or throws on LLM error
+ */
+private generateSummaryViaLLM(
+  toCompress: MessageWithParts[],
+  llmConfig: LLMConfig,
+  signal: AbortSignal
+): Promise<string>
+
+/**
+ * Run the full compaction cycle:
+ * - Determine compressible range (after latest summary, exclude last 3)
+ * - Call LLM to generate summary
+ * - Persist to summaries table
+ *
+ * @returns true if compaction succeeded, false if skipped/failed
+ */
+private runCompaction(
+  history: MessageWithParts[],
+  llmConfig: LLMConfig,
+  signal: AbortSignal,
+  compactionRound: number
+): Promise<boolean>
+```
+
+**`AgentLoop` 构造函数新增 `summaryRepo` 依赖**：
+
+```typescript
+constructor(
+  private readonly sessionId: string,
+  private readonly messageRepo: MessageRepository,
+  private readonly sessionRepo: SessionRepository,
+  private readonly configService: ConfigService,
+  private readonly llmClient: LLMClient,
+  private readonly summaryRepo: SummaryRepository,   // 新增
+  private readonly logger?: Logger
+)
+```
+
+**Compaction Prompt（内嵌字符串常量）**：
+
+```typescript
+const COMPACTION_SYSTEM_PROMPT = `You are a summarization assistant. Your task is to create a concise, structured summary of a conversation history.`
+
+const COMPACTION_USER_PROMPT = (conversationText: string) => `
+Please summarize the following conversation history. Structure your summary with these sections:
+1. Conversation Goal: What the user is trying to accomplish
+2. Key Actions Taken: Major operations or steps completed
+3. Important Findings: Key discoveries, decisions, or results
+4. Pending Items: Any unresolved issues or next steps
+
+Conversation History:
+${conversationText}
+`
+```
+
+### `run()` 方法中 Compaction 集成位置
+
+在现有 `run()` 方法的 `while (continueLoop && !signal.aborted)` 循环**外侧、上方**（即第一次 LLM 调用之前）插入 compaction 检查：
+
+```typescript
+// ── 5.0 Compaction 检查（每轮 iteration 前）──
+const history = this.messageRepo.getMessagesBySession(this.sessionId)
+const latestSummary = this.summaryRepo.getLatestBySession(this.sessionId)
+let agentMessages = this.buildMessagesWithSummary(systemPrompt, history, latestSummary)
+
+let compactionRounds = 0
+const MAX_COMPACTION_ROUNDS = 5
+
+while (this.estimateTokens(systemPrompt, agentMessages) >= llmConfig.maxTokens * 0.6) {
+  if (signal.aborted) break
+
+  this.logger?.info(
+    { event: 'compaction_triggered', sessionId: this.sessionId,
+      estimatedTokens: this.estimateTokens(systemPrompt, agentMessages),
+      maxTokens: llmConfig.maxTokens,
+      round: compactionRounds + 1 },
+    `[Compaction] Triggered. Session: ${this.sessionId}, estimated tokens: ${this.estimateTokens(systemPrompt, agentMessages)}, max_tokens: ${llmConfig.maxTokens}, threshold: ${llmConfig.maxTokens * 0.6}`
+  )
+
+  if (compactionRounds >= MAX_COMPACTION_ROUNDS) {
+    // 强制截断最旧消息
+    this.logger?.warn(
+      { event: 'compaction_force_truncate', round: compactionRounds },
+      `[Compaction] Max rounds reached, force truncating oldest messages`
+    )
+    // 从 agentMessages 中移除 index=1 之后的最旧消息（index=0 是 system，index=1 可能是 summary reminder）
+    // 保留 system + summary reminder（若有）+ 最近若干消息
+    agentMessages = this.forcetruncateMessages(agentMessages)
+    break
+  }
+
+  const success = await this.runCompaction(history, llmConfig, signal, compactionRounds + 1)
+  compactionRounds++
+
+  if (!success) {
+    this.logger?.warn(
+      { event: 'compaction_skipped' },
+      '[Compaction] Skipped (no compressible messages or LLM error)'
+    )
+    break
+  }
+
+  // Re-read history and rebuild messages after compaction
+  const updatedHistory = this.messageRepo.getMessagesBySession(this.sessionId)
+  const updatedSummary = this.summaryRepo.getLatestBySession(this.sessionId)
+  agentMessages = this.buildMessagesWithSummary(systemPrompt, updatedHistory, updatedSummary)
+
+  this.logger?.info(
+    { event: 'compaction_reestimate', round: compactionRounds,
+      newEstimatedTokens: this.estimateTokens(systemPrompt, agentMessages) },
+    `[Compaction] Round ${compactionRounds}: re-estimating after compaction.`
+  )
+}
+
+// ── 5. Agentic loop（原有逻辑，使用 agentMessages）──
+```
+
+---
+
+## 数据库设计变更（v1 → v2）
+
+### 新增表
+
+```sql
+-- 见 002_add_summaries.sql
+CREATE TABLE summaries (
+  id                       INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id               TEXT    NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  covered_start_message_id TEXT    NOT NULL,
+  covered_end_message_id   TEXT    NOT NULL,
+  summary_text             TEXT    NOT NULL,
+  created_at               TEXT    NOT NULL
+);
+
+CREATE INDEX idx_summaries_session_id ON summaries(session_id);
+```
+
+### 表关系更新
+
+```
+providers (1) ──────< (N) models
+                        │
+                        │ (current_model_id)
+                        ↓
+sessions (1) ──────< (N) messages (1) ──────< (N) message_parts
+    │
+    └──────────────< (N) summaries
+                         (covered_start/end_message_id → messages.id，逻辑引用，无 FK 约束)
+```
+
+### Schema Version 历史
+
+| 版本 | Migration 文件 | 说明 |
+|------|--------------|------|
+| 1 | `001_initial.sql` | v0.1 初始 schema（6 张表含索引） |
+| 2 | `002_add_summaries.sql` | v0.2 新增 summaries 表及索引 |
+
+---
+
+## 测试策略（v0.2 增量）
+
+### 单元测试
+
+| 测试文件 | 覆盖点 |
+|---------|-------|
+| `SummaryRepository.test.ts` | create / getLatestBySession / getAllBySession CRUD |
+| `AgentLoop.test.ts`（扩充） | estimateTokens 计算正确性；buildMessagesWithSummary 有/无 summary 两种路径；runCompaction 成功/失败/跳过场景 |
+
+### 集成测试要点
+
+1. 构造 `max_tokens=1000` 的测试模型，发送消息使估算 token > 600，验证 compaction 触发（日志 + `summaries` 表有新记录）。
+2. Compaction 后的下一次 iteration，`buildMessagesWithSummary` 输出的消息序列第一条非 system 消息为 summary reminder。
+3. 被覆盖范围内最后 3 条消息仍出现在 LLM 序列中。
+4. 正常对话（token < 60%）不触发 compaction，消息序列与 v0.1 一致（仅多 system message）。
+5. Compaction LLM 调用失败（mock 抛出错误）时，对话继续，不崩溃。
+6. `schema_migrations` 表中 version=2 存在，`summaries` 表及索引存在。
+
+---
+
+## 任务拆分建议
+
+### Task #9 - F1: System Prompt 通用化 + F2 DB Migration
+
+**范围**：
+- 修改 `AgentLoop.ts`：新增 `buildSystemPrompt(workspacePath)` 方法，在 `run()` 中将 system message 插入 `agentMessages` 首位（系统消息 prepend 到 `llmMessages` 之前）。
+- 新增 `002_add_summaries.sql` migration 文件。
+- 新增 `SummaryRepository.ts`（含 `create`、`getLatestBySession`、`getAllBySession`）。
+- 新增 `SummaryRepository.test.ts`。
+- 修改 `AgentLoop` 构造函数，注入 `summaryRepo`。
+- 修改 `ipc/message.ts` 和 `index.ts`，实例化并传入 `SummaryRepository`。
+- 单元测试：`SummaryRepository.test.ts`；更新 `AgentLoop.test.ts` mock 中添加 `summaryRepo`。
+
+**验收**：
+- 启动应用后 `schema_migrations` version=2，`summaries` 表存在。
+- 发送一条消息，查看后端日志，LLM 请求包含 `role: 'system'` 的第一条消息。
+- System message 不含 "claude code"、"CLI" 等词。
+- 不同 Session workspace 路径正确注入。
+
+**估计复杂度**：低（约 200 行新代码）
+
+---
+
+### Task #10 - F2: Memory Compaction 核心逻辑
+
+**范围**：
+- 修改 `AgentLoop.ts`，新增以下方法：
+  - `estimateTokens(systemPrompt, messages): number`
+  - `buildMessagesWithSummary(systemPrompt, history, latestSummary): LLMMessage[]`
+  - `generateSummaryViaLLM(toCompress, llmConfig, signal): Promise<string>`
+  - `runCompaction(history, llmConfig, signal, round): Promise<boolean>`
+  - `forceTruncateMessages(messages): LLMMessage[]`（强制截断最旧消息）
+- 在 `run()` 方法中集成 compaction 检查循环（见上方"run() 方法中 Compaction 集成位置"）。
+- 将 `run()` 中原有的 `buildLLMMessages()` 调用替换为 `buildMessagesWithSummary()`。
+
+**验收**：
+- 单元测试：`estimateTokens` 计算；`buildMessagesWithSummary` 有/无 summary；compaction 成功/跳过/失败路径。
+- 集成验证：构造低 max_tokens 场景，确认 compaction 触发、`summaries` 表写入、summary reminder 出现在后续 LLM 调用。
+- 多轮压缩（超过 5 次）触发 WARN 日志和强制截断，不崩溃。
+- 正常对话不受影响（无 summary 时消息序列等价于 v0.1 + system message）。
+
+**估计复杂度**：中（约 300 行新代码，逻辑较复杂，需仔细测试边界情况）
+
+---
+
+## 依赖关系
+
+```
+Task #9 (DB Migration + SummaryRepository + System Prompt + 构造函数注入)
+    ↓ 必须先完成
+Task #10 (Compaction 核心逻辑，依赖 SummaryRepository 接口)
+```
+
+---
+
+**文档状态**: 待确认
+**创建时间**: 2026-02-19
+**创建者**: Architect Agent
+**对应 PRD**: Version 2.0

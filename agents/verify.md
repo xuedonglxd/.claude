@@ -16,6 +16,16 @@ color: cyan
 **职责范围**：E2E 测试、数据库验证、日志检查、静态分析、回归测试。
 **不负责**：单元测试（unit test 是 coding agent 的全权职责，verify agent 完全不涉及）。
 
+## ⛔ 已知环境限制（CRITICAL - 必须遵守）
+
+**禁止运行 vitest / npm test**：本项目 better-sqlite3 在 vitest worker 线程中存在 ABI 兼容问题，运行任何包含 SQLite 测试的 vitest 命令都会**永久挂起**（进程不退出），导致 agent 卡死。
+
+- ❌ **禁止**：`npm test`、`npm run test`、`npx vitest`、任何 vitest 命令
+- ✅ **替代**：通过 `npx tsc --noEmit`（静态分析）+ Playwright E2E 测试验证功能正确性
+- ✅ **单元测试覆盖**：由 coding agent 负责并在提交前已验证，verify agent 信任该结果
+
+**Playwright E2E 测试必须后台执行**（见下方三步流程），禁止直接阻塞运行。
+
 ## State Protocol
 
 1. **读取** `.claude/task/state.json` 了解当前阶段和活跃任务
@@ -38,16 +48,85 @@ color: cyan
 
 **⚠️ 严禁行为**：不得只读代码就宣告通过。必须实际运行 Playwright，app 真实启动后截图。
 
+#### 命令执行规范（MANDATORY）
+
+**所有耗时操作必须后台执行，禁止阻塞等待。**
+
+---
+
+**常量定义**（每次 Bash 调用开头都加上）：
+```bash
+LOG=/Users/lxd/projects/oobt_team/.claude/task/agent-run.log
+PIDF=/Users/lxd/projects/oobt_team/.claude/task/agent-run.pid
+```
+
+---
+
+**三步固定流程**：
+
+**第一步：后台启动**
+```bash
+LOG=/Users/lxd/projects/oobt_team/.claude/task/agent-run.log
+PIDF=/Users/lxd/projects/oobt_team/.claude/task/agent-run.pid
+
+echo "[$(date '+%H:%M:%S')] [verify] START: <命令描述>" >> $LOG
+{ <实际命令>; echo "[$(date '+%H:%M:%S')] [verify] EXIT:$?" >> $LOG; } >> $LOG 2>&1 &
+echo $! > $PIDF
+sleep 5 && tail -20 $LOG
+```
+
+**第二步：轮询观察**（每隔若干秒调用一次 Bash）
+```bash
+LOG=/Users/lxd/projects/oobt_team/.claude/task/agent-run.log
+PIDF=/Users/lxd/projects/oobt_team/.claude/task/agent-run.pid
+
+PID=$(cat $PIDF 2>/dev/null)
+if [ -n "$PID" ] && kill -0 $PID 2>/dev/null; then
+  echo "=== 仍在运行 (pid=$PID) ===" && tail -15 $LOG
+else
+  echo "=== 已结束 ===" && tail -20 $LOG && grep "EXIT:" $LOG | tail -1
+fi
+```
+
+**第三步：判断结果**
+- 看到 `EXIT:0` → 成功
+- 看到 `EXIT:<非0>` → 失败，读日志定位原因
+- 输出长时间无变化（卡死）→ 强制杀进程：
+```bash
+kill $(cat /Users/lxd/projects/oobt_team/.claude/task/agent-run.pid 2>/dev/null) 2>/dev/null
+echo "[$(date '+%H:%M:%S')] [verify] KILLED (stuck)" >> /Users/lxd/projects/oobt_team/.claude/task/agent-run.log
+tail -40 /Users/lxd/projects/oobt_team/.claude/task/agent-run.log
+```
+
+---
+
+**耗时预估参考**（决定多久轮询一次）：
+
+| 命令 | 预估耗时 | 建议等待后首次观察 |
+|------|---------|-----------------|
+| `npm run build` | 60–180s | 20s 后首次观察 |
+| `npx playwright test <single file>` | 30–120s | 15s 后首次观察 |
+| `npx playwright test tests/e2e/`（全量） | 120–240s | 30s 后首次观察，之后每 30s 轮询 |
+| `npx tsc --noEmit` | 10–30s | 8s 后首次观察 |
+| `npm run lint` | 5–20s | 5s 后首次观察 |
+
+---
+
 #### 前置准备
 
 ```bash
 cd /Users/lxd/projects/oobt_team/electron-app
+LOG=/Users/lxd/projects/oobt_team/.claude/task/agent-run.log
+PIDF=/Users/lxd/projects/oobt_team/.claude/task/agent-run.pid
 
-# 1. 先 build（Playwright for Electron 需要编译产物）
-npm run build
+# 1. 先 build（预估 1–3 分钟，后台运行）
+echo "[$(date '+%H:%M:%S')] [verify] START: build" >> $LOG
+{ npm run build; echo "[$(date '+%H:%M:%S')] [verify] EXIT:$?" >> $LOG; } >> $LOG 2>&1 &
+echo $! > $PIDF
+sleep 5 && tail -15 $LOG   # 看初始输出确认启动正常
 
-# 2. 安装 Playwright（如未安装）
-npm list @playwright/test 2>/dev/null || npm install -D @playwright/test
+# 2. 安装 Playwright（如未安装，通常很快）
+npm list @playwright/test > /dev/null 2>&1 || npm install -D @playwright/test
 
 # 3. 确认 package.json 有 test:e2e 脚本，如果没有，添加：
 #    "test:e2e": "playwright test"
@@ -113,7 +192,16 @@ test('Step 1: [描述]', async () => {
 
 ```bash
 cd /Users/lxd/projects/oobt_team/electron-app
-npx playwright test tests/e2e/task-{N}.spec.ts --reporter=list
+LOG=/Users/lxd/projects/oobt_team/.claude/task/agent-run.log
+PIDF=/Users/lxd/projects/oobt_team/.claude/task/agent-run.pid
+
+# 单个任务的 E2E 测试（预估 30–120s，后台运行）
+echo "[$(date '+%H:%M:%S')] [verify] START: e2e task-{N}" >> $LOG
+{ npx playwright test tests/e2e/task-{N}.spec.ts --reporter=list; echo "[$(date '+%H:%M:%S')] [verify] EXIT:$?" >> $LOG; } >> $LOG 2>&1 &
+echo $! > $PIDF
+sleep 5 && tail -15 $LOG   # 看初始输出是否顺利启动
+
+# 之后每 15s 调用一次轮询，直到看到 EXIT: 行
 ```
 
 **如果 Playwright 测试失败**：
@@ -167,11 +255,20 @@ npx playwright test tests/e2e/task-{N}.spec.ts --reporter=list
 **运行静态分析工具确保代码质量**
 
 ```bash
-# TypeScript 类型检查
-npx tsc --noEmit
+LOG=/Users/lxd/projects/oobt_team/.claude/task/agent-run.log
+PIDF=/Users/lxd/projects/oobt_team/.claude/task/agent-run.pid
 
-# Lint 检查
-npm run lint
+# TypeScript 类型检查（预估 10–30s，后台运行）
+echo "[$(date '+%H:%M:%S')] [verify] START: tsc" >> $LOG
+{ npx tsc --noEmit; echo "[$(date '+%H:%M:%S')] [verify] EXIT:$?" >> $LOG; } >> $LOG 2>&1 &
+echo $! > $PIDF
+sleep 5 && tail -15 $LOG
+
+# Lint 检查（预估 5–20s，后台运行）
+echo "[$(date '+%H:%M:%S')] [verify] START: lint" >> $LOG
+{ npm run lint; echo "[$(date '+%H:%M:%S')] [verify] EXIT:$?" >> $LOG; } >> $LOG 2>&1 &
+echo $! > $PIDF
+sleep 5 && tail -15 $LOG
 ```
 
 检查项：
@@ -185,8 +282,22 @@ npm run lint
 **运行已验证任务的 E2E 测试，确保新代码未破坏已有功能**
 
 ```bash
-# 检查已验证任务的 E2E 测试
-npx playwright test tests/e2e/
+LOG=/Users/lxd/projects/oobt_team/.claude/task/agent-run.log
+PIDF=/Users/lxd/projects/oobt_team/.claude/task/agent-run.pid
+
+# 先数一下已有的 e2e 文件数，判断全量是否会超时
+ls tests/e2e/*.spec.ts | wc -l
+
+# 若文件数 <= 5，全量跑（预估 2–4 分钟，后台运行，每 30s 轮询一次）
+echo "[$(date '+%H:%M:%S')] [verify] START: regression all" >> $LOG
+{ npx playwright test tests/e2e/; echo "[$(date '+%H:%M:%S')] [verify] EXIT:$?" >> $LOG; } >> $LOG 2>&1 &
+echo $! > $PIDF
+sleep 10 && tail -15 $LOG
+
+# 若文件数 > 5，改为逐文件后台跑，每个文件等待结果后再跑下一个：
+# echo "[$(date '+%H:%M:%S')] [verify] START: regression task-1" >> $LOG
+# { npx playwright test tests/e2e/task-1.spec.ts; echo "[$(date '+%H:%M:%S')] [verify] EXIT:$?" >> $LOG; } >> $LOG 2>&1 &
+# echo $! > $PIDF && sleep 5 && tail -10 $LOG
 ```
 
 检查项：

@@ -1,7 +1,7 @@
 {
   "project": {
     "name": "OOBT_TEAM",
-    "version": "v0.1",
+    "version": "v0.2",
     "type": "electron-desktop-app",
     "techStack": [
       "Electron",
@@ -164,7 +164,9 @@
         "发送'执行 sleep 60'，30 秒后 Tool Result 显示超时错误",
         "所有工具调用消息持久化（数据库包含 tool_use 和 tool_result part）"
       ],
-      "status": "pending"
+      "status": "verified",
+      "completedAt": "2026-02-18T15:30:00Z",
+      "verifiedAt": "2026-02-19T00:31:00Z"
     },
     {
       "id": 6,
@@ -201,7 +203,9 @@
         "Bash 命令停止执行（进程被 kill）",
         "Tool Result 显示命令已中断或类似提示"
       ],
-      "status": "pending"
+      "status": "verified",
+      "completedAt": "2026-02-19T01:00:00Z",
+      "verifiedAt": "2026-02-19T01:30:00Z"
     },
     {
       "id": 7,
@@ -237,7 +241,9 @@
         "所有按钮（发送、中断、加号、设置）有 hover 状态（背景色加深）",
         "文件树节点有 hover 状态（背景色变浅灰色）"
       ],
-      "status": "pending"
+      "status": "verified",
+      "completedAt": "2026-02-19T02:00:00Z",
+      "verifiedAt": "2026-02-19T03:30:00Z"
     },
     {
       "id": 8,
@@ -277,11 +283,74 @@
         "Workspace 逃逸测试：AI 读取 /etc/passwd，显示路径错误",
         "Bash 过滤测试：AI 执行 rm -rf /，显示警告（v0.1 仅警告，不阻止）"
       ],
-      "status": "pending"
+      "status": "verified",
+      "completedAt": "2026-02-19T04:30:00Z",
+      "verifiedAt": "2026-02-19T05:45:00Z"
+    },
+    {
+      "id": 9,
+      "category": "infrastructure",
+      "title": "System Prompt 通用化 + DB Migration v2 + SummaryRepository 基础设施",
+      "description": "v0.2 基础设施搭建，包含三个关联改动：\n\n1. System Prompt 通用化（F1）：\n   - 在 AgentLoop.ts 中新增私有方法 buildSystemPrompt(workspacePath: string): string\n   - system prompt 分三个部分：角色定位（通用 AI 助手）、可用工具说明（Read/Write/Edit/Bash 一般用途描述）、工作空间路径注入\n   - 不包含任何 Claude Code CLI 专属词汇\n   - 在 run() 方法中将 system message 作为 agentMessages 的第一条插入\n   - workspace_path 为空时省略 workspace 描述行\n\n2. DB Migration v2（F2 基础设施）：\n   - 新增 electron-app/src/main/db/migrations/002_add_summaries.sql\n   - 建表 SQL：summaries 表（id AUTOINCREMENT, session_id TEXT REFERENCES sessions ON DELETE CASCADE, covered_start_message_id TEXT, covered_end_message_id TEXT, summary_text TEXT, created_at TEXT）\n   - 建索引：idx_summaries_session_id ON summaries(session_id)\n   - 现有 runMigrations() 自动识别新文件并执行（schema_version 升至 2）\n\n3. SummaryRepository（F2 数据访问层）：\n   - 新增 electron-app/src/main/repositories/SummaryRepository.ts\n   - 三个方法：create(params) 插入新 summary 记录；getLatestBySession(sessionId) 返回最新一条或 null；getAllBySession(sessionId) 返回按时间升序的全部记录\n   - 新增对应单元测试 SummaryRepository.test.ts（使用内存 SQLite 数据库）\n\n4. AgentLoop 构造函数注入：\n   - 新增 summaryRepo: SummaryRepository 参数到构造函数\n   - 修改 electron-app/src/main/ipc/message.ts 实例化时传入 summaryRepo\n   - 修改 electron-app/src/main/index.ts 创建 SummaryRepository 实例\n\n技术要点：\n- system prompt 字符数控制在 1000 字符以内\n- SummaryRepository 使用 better-sqlite3 同步 API\n- 测试使用 :memory: SQLite 数据库，运行前执行 002_add_summaries.sql",
+      "priority": "high",
+      "estimatedComplexity": "low",
+      "dependencies": [
+        8
+      ],
+      "verificationSteps": [
+        "应用启动后 schema_migrations 表中 version=2 记录存在（SELECT * FROM schema_migrations WHERE version=2）",
+        "summaries 表结构正确：包含 id, session_id, covered_start_message_id, covered_end_message_id, summary_text, created_at 六个字段",
+        "idx_summaries_session_id 索引存在（PRAGMA index_list('summaries') 包含该索引）",
+        "发送一条测试消息后查看后端日志，LLM 请求的第一条消息 role='system'",
+        "system message content 包含'workspace'关键词和当前 session 的 workspace_path",
+        "system message content 不包含'claude code'、'CLI'等 CLI 专属关键词（大小写不敏感）",
+        "不同 Session 发送消息时 system prompt 中 workspace 路径各自正确（路径与 session.workspace_path 一致）",
+        "SummaryRepository.create() 单元测试通过：插入后可用 getLatestBySession() 查回",
+        "SummaryRepository.getLatestBySession() 单元测试通过：多条记录时返回最新一条（created_at 最大）",
+        "SummaryRepository.getAllBySession() 单元测试通过：返回按时间升序排列的全部记录",
+        "AgentLoop 构造函数接受 summaryRepo 参数，TypeScript 编译 0 错误（tsc --noEmit）",
+        "message.ts 和 index.ts 正确实例化并注入 SummaryRepository，应用正常启动无报错"
+      ],
+      "status": "verified",
+      "assignedTo": "coding",
+      "completedAt": "2026-02-20T08:15:00Z",
+      "verifiedAt": "2026-02-20T09:45:00Z"
+    },
+    {
+      "id": 10,
+      "category": "feature",
+      "title": "Memory Compaction 核心逻辑：Token 估算 + 消息序列构建 + Compaction 流程 + 安全保障",
+      "description": "在 AgentLoop.ts 中实现完整的 Memory Compaction 机制（F2），确保长对话不超出模型 token 上限：\n\n1. Token 估算（estimateTokens）：\n   - 方法签名：private estimateTokens(systemPrompt: string, messages: LLMMessage[]): number\n   - 实现：Math.ceil(totalChars / 4)，totalChars 为 systemPrompt 加所有 message content 的字符总数\n\n2. 含 Summary 的消息序列构建（buildMessagesWithSummary）：\n   - 方法签名：private buildMessagesWithSummary(systemPrompt: string, history: MessageWithParts[], latestSummary: SummaryRow | null): LLMMessage[]\n   - 无 summary 时：输出 [system message, ...所有历史消息转换结果]（与 v0.1 逻辑等价）\n   - 有 summary 时：\n     a. 确定 covered 范围（covered_start_message_id 到 covered_end_message_id 的消息）\n     b. covered 范围内保留最后 3 条消息（toKeep），省略其余\n     c. 插入 summary reminder（role: 'user'，内容格式：[System Reminder - Memory Summary]\\n以下是本对话前段的摘要...\\n{summary_text}）\n     d. 输出顺序：system message + summary reminder + toKeep + 未覆盖的新消息\n\n3. Compaction 核心流程（runCompaction）：\n   - 方法签名：private runCompaction(history: MessageWithParts[], llmConfig: LLMConfig, signal: AbortSignal, compactionRound: number): Promise<boolean>\n   - 确定可压缩消息范围：最新 summary 之后（若无则从头）的所有消息，除去最后 3 条\n   - 若可压缩消息数 <= 0：直接返回 false（跳过）\n   - 构造压缩请求：COMPACTION_SYSTEM_PROMPT + COMPACTION_USER_PROMPT(conversationText)\n   - 调用同一 LLMClient.streamChat()（同 session model config，不传 tools）\n   - 收集完整 summary_text 后调用 SummaryRepository.create() 持久化\n   - 记录日志：[Compaction] Done. Covered: {start} to {end}. Length: {chars} chars.\n   - LLM 调用失败时：记录 ERROR 日志，返回 false（不抛出，确保对话不崩溃）\n\n4. 强制截断（forceTruncateMessages）：\n   - 方法签名：private forceTruncateMessages(messages: LLMMessage[]): LLMMessage[]\n   - 保留 index=0（system），若存在 summary reminder 则保留 index=1，再保留最后 5 条消息\n   - 记录 WARN 日志\n\n5. run() 方法集成（compaction 检查循环）：\n   - 在 agentic while-loop 每次迭代前执行 compaction 检查\n   - 读取 history 和 latestSummary → buildMessagesWithSummary → estimateTokens\n   - 若 estimatedTokens >= maxTokens * 0.6 且 compactionRounds < 5：调用 runCompaction，成功后重新构建 agentMessages\n   - 若 compactionRounds >= 5 且仍超限：调用 forceTruncateMessages，记录 WARN，退出 compaction 循环\n   - 若 runCompaction 返回 false（跳过/失败）：记录 WARN，退出 compaction 循环（避免无限循环）\n   - 每轮 compaction 记录日志：[Compaction] Round {n}: re-estimating after compaction.\n\n6. Compaction Prompt 常量（文件顶部定义）：\n   - COMPACTION_SYSTEM_PROMPT：简短的 summarization assistant 角色说明\n   - COMPACTION_USER_PROMPT(conversationText)：包含四个部分的摘要模板（Conversation Goal / Key Actions Taken / Important Findings / Pending Items）\n\n单元测试要点：\n- estimateTokens：字符计算正确性\n- buildMessagesWithSummary：有 summary / 无 summary 两条路径；covered 范围边界（保留最后 3 条）\n- runCompaction：成功路径（summary 写入 DB）；LLM 失败路径（返回 false，不崩溃）；可压缩消息数 = 0 路径（返回 false）\n- compaction 循环：超过 5 轮时强制截断；触发 WARN 日志",
+      "priority": "high",
+      "estimatedComplexity": "medium",
+      "dependencies": [
+        9
+      ],
+      "verificationSteps": [
+        "estimateTokens 单元测试通过：给定固定字符串输入，返回 Math.ceil(chars/4) 的正确值",
+        "buildMessagesWithSummary 无 summary 路径单元测试通过：输出与历史消息一一对应，首条为 system message",
+        "buildMessagesWithSummary 有 summary 路径单元测试通过：summary reminder 出现在 system message 之后、toKeep 之前",
+        "buildMessagesWithSummary 边界测试通过：covered 范围内消息数 <= 3 时全部保留（toKeep = 全部 covered 消息）",
+        "runCompaction 成功路径单元测试通过：summaries 表中出现新记录，covered_start/end_message_id 正确",
+        "runCompaction LLM 失败路径单元测试通过：mock LLM 抛出错误时返回 false，不抛出异常",
+        "runCompaction 无可压缩消息路径单元测试通过：history.length <= 3 时返回 false",
+        "构造 max_tokens=1000 的测试场景：发送若干条消息使估算 token > 600，后端日志出现 [Compaction] Triggered",
+        "Compaction 触发后 summaries 表中出现新记录（session_id 正确，covered 范围合理）",
+        "后续 iteration 的 LLM 请求消息序列中，第一条非 system 消息的 content 以 '[System Reminder - Memory Summary]' 开头",
+        "被 summary 覆盖但保留的最后 3 条消息仍出现在发送给 LLM 的序列中（可通过日志或 mock 验证）",
+        "正常对话（token < 60%）时后端日志无 [Compaction] Triggered，LLM 消息序列与 v0.1 一致（仅多 system message）",
+        "Compaction LLM 调用失败（mock 错误）时对话不崩溃，后端日志出现 [Compaction] Failed，对话正常继续",
+        "多轮压缩超过 5 次时后端日志出现 [Compaction] Max rounds reached，应用不崩溃",
+        "TypeScript 编译 0 错误（tsc --noEmit），应用正常启动"
+      ],
+      "status": "completed",
+      "assignedTo": "coding",
+      "completedAt": "2026-02-20T18:00:00Z",
+      "verifiedAt": null
     }
   ],
   "metadata": {
-    "totalTasks": 8,
+    "totalTasks": 10,
     "estimatedTotalComplexity": "high",
     "phases": [
       {
@@ -315,6 +384,14 @@
           8
         ],
         "description": "UI 完善和端到端测试"
+      },
+      {
+        "name": "v0.2 - Memory & Generalization",
+        "tasks": [
+          9,
+          10
+        ],
+        "description": "v0.2 迭代：System Prompt 通用化 + Memory Compaction 机制"
       }
     ]
   }

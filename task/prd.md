@@ -763,3 +763,292 @@ OOBT_TEAM - Out-of-Box-Thinking Team (v0.1)
 **创建时间**: 2026-02-17
 **创建者**: PRD Agent
 **版本**: 1.0
+
+---
+
+## Version 2.0 - 2026-02-19
+
+### 版本概述
+
+v0.2 在 v0.1 已完成功能基础上，针对以下两个方向进行迭代：
+
+1. **System Prompt 通用化**：将当前 Claude Code CLI 风格的系统提示词改为通用 AI agent 助手风格，使应用能够以通用智能助手姿态与用户协作，不再预设"代码工具"定位。
+2. **Memory Compaction（记忆压缩）**：引入自动记忆压缩机制，当对话 token 用量接近模型上限时，调用 LLM 生成历史摘要，将摘要持久化并在后续对话中替代已覆盖的历史消息，确保长对话不超出模型上下文窗口。
+
+本版本不新增任何 UI 页面，变更集中在后端逻辑和数据库 schema。
+
+---
+
+### 功能模块
+
+#### F1. System Prompt 通用化
+
+**功能描述**
+
+将 v0.1 中为 Claude Code CLI 定制的系统提示词（包含专属工具描述、CLI 操作风格指令等）替换为通用 AI agent 助手风格的系统提示词。新的系统提示词应：
+
+- 以"通用智能助手"定位介绍自身
+- 描述可用工具（文件读写、Bash 命令等）的一般性用途
+- 采用协作式、对话式语气，而非 CLI 命令执行风格
+- 不包含针对 Claude Code 专属工作流的指令（如 compact、特定 CLAUDE.md 处理逻辑等）
+
+**具体功能点**
+
+##### F1.1 替换系统提示词内容
+
+- 描述：在后端 Agent Loop 初始化时，改用通用助手风格的 system prompt
+- 涉及位置：主进程后端的 Agent 服务层（system prompt 构建逻辑）
+- 变更内容：
+  1. 移除所有 Claude Code CLI 专属指令和工具引用
+  2. 新系统提示词包含以下部分：
+     - 角色定位：通用 AI 助手，可协助用户完成各类任务（文件操作、代码分析、信息查询等）
+     - 工具说明：简洁描述 Read/Write/Edit/Bash 工具的一般用途，无 CLI 专属限定语
+     - 工作空间说明：说明当前 workspace 路径，工具操作限制在此范围内
+     - 行为原则：诚实、有帮助、安全（不执行破坏性操作）
+  3. workspace 路径动态注入（每个 Session 有独立 workspace）
+- 验收标准：
+  - 发给 LLM 的 system message 不包含任何 "claude code"、"CLI" 等 CLI 专属关键词
+  - AI 在对话中以通用助手姿态回答，不主动表现为 CLI 工具
+  - 工具调用行为不受影响（仍能正确调用 Read/Write/Bash 等工具）
+  - 不同 Session 的 workspace 路径正确注入到 system prompt 中
+
+**UI 设计要求**
+
+无 UI 变更，此为纯后端修改。
+
+**数据需求**
+
+无新增数据库字段，system prompt 为运行时构建的字符串，不持久化。
+
+**业务规则**
+
+- System prompt 在每个 Agent Loop 启动时构建，将当前 Session 的 workspace_path 动态注入
+- 新的 system prompt 格式应结构清晰，分为"角色"、"可用工具"、"约束"三个部分
+- 字符数控制在合理范围内（建议 1000 字符以内），避免占用过多 token
+
+**边界情况**
+
+- workspace_path 为空时：system prompt 中省略 workspace 相关描述，工具调用仍正常但路径验证以当前工作目录为准
+
+---
+
+#### F2. Memory Compaction（记忆压缩）
+
+**功能描述**
+
+当一个 Session 的历史消息累积 token 用量达到当前模型 max_tokens 配置的 60% 时，自动触发记忆压缩：调用 LLM 对历史消息生成一段结构化摘要（summary），将摘要及其覆盖的消息范围持久化到数据库，并在后续对话构建 LLM 消息序列时，用摘要替代已覆盖的旧消息（保留最近若干条以确保逻辑连贯），使实际发送给 LLM 的 token 总量始终低于模型上限。
+
+**具体功能点**
+
+##### F2.1 Token 用量估算
+
+- 描述：在每次 Agent Loop iteration 开始构建 LLM 消息序列后，估算本次请求的 token 总量（system prompt + 消息序列）
+- 涉及位置：后端消息构建层（build messages 逻辑）
+- 交互流程：
+  1. 读取当前 Session 的历史消息，构建消息序列（含 summary 插入逻辑，见 F2.3）
+  2. 估算 token 数：采用字符数 / 4 的近似方法（或使用 tiktoken 精确计算），得到估算 token 总量
+  3. 对比当前模型的 max_tokens 配置
+  4. 若估算 token 超过 max_tokens 的 60%，触发 compaction（见 F2.2）
+  5. Compaction 完成后，重新构建消息序列并继续 iteration
+- 验收标准：
+  - Token 估算误差在 20% 以内（近似方法可接受）
+  - 触发阈值为 max_tokens * 0.6，可通过配置调整
+  - 触发 compaction 时在日志中记录：当前 token 估算值、max_tokens、触发原因
+
+##### F2.2 调用 LLM 生成 Summary
+
+- 描述：触发 compaction 时，调用当前 Session 使用的 LLM，对需要被压缩的历史消息生成结构化摘要
+- 涉及位置：后端 Agent 服务层（新增 compaction 子流程）
+- 交互流程：
+  1. 确定需要被压缩的消息范围：当前 Session 最早到最近一条 summary 之后的所有消息（若无 summary，则从第一条消息开始），目标是压缩其中较旧的部分（保留最近 3 条消息不压缩，确保逻辑连贯）
+  2. 构造压缩请求：将需压缩的消息内容作为输入，配合专用的压缩 prompt（指示 LLM 生成结构化摘要，涵盖：对话目标、已完成的主要操作、关键发现/决策、未完成事项）
+  3. 调用 LLM（使用与当前 Session 相同的模型），获取 summary 文本
+  4. 将 summary 和覆盖的消息范围持久化（见 F2.4）
+  5. 返回新生成的 summary 对象
+- 验收标准：
+  - Summary 内容结构化，可读性强（不只是原文拼接）
+  - 压缩请求本身的 prompt 不超过模型 max_tokens 的 40%（避免压缩请求自身超限）
+  - Compaction 调用完成后，日志记录压缩消息范围（起止 message id）、summary 字数
+  - Compaction 失败（LLM 调用错误）时：记录错误日志，跳过本次压缩，继续正常 iteration（不崩溃）
+
+##### F2.3 消息序列构建（引入 Summary）
+
+- 描述：构建发送给 LLM 的消息序列时，若存在有效 summary，将其作为 system reminder 插入消息序列开头，并省略已被覆盖的旧消息（保留最近若干条）
+- 涉及位置：后端消息构建层（每次 iteration 读取并构建 LLM 消息序列）
+- 交互流程：
+  1. 读取当前 Session 的最新 summary（若有）
+  2. 读取 summary 覆盖的消息 ID 范围（covered_message_ids）
+  3. 从数据库读取所有历史消息，按创建时间排序
+  4. 省略策略：若前 m 条消息已被 summary 覆盖，则实际发送时省略第 1 至 m-3 条（即保留覆盖范围内最后 3 条消息），确保对话逻辑连贯
+  5. 在消息序列最前面（system prompt 之后、第一条历史消息之前）插入一条 user 角色的 summary reminder，内容格式为：
+     ```
+     [System Reminder - Memory Summary]
+     以下是本对话前段的摘要，帮助你了解对话背景：
+     {summary_text}
+     ```
+  6. 继续拼接保留的历史消息（从 m-3 条开始）
+  7. 返回最终消息序列
+- 验收标准：
+  - 有 summary 时，LLM 收到的消息序列中第一条非 system 消息为 summary reminder
+  - 被省略的消息不出现在发送给 LLM 的序列中
+  - 保留最后 3 条被覆盖消息（或全部覆盖消息数 < 3 时全部保留）
+  - 无 summary 时，消息序列与 v0.1 完全一致（无回归）
+
+##### F2.4 Summary 持久化
+
+- 描述：将生成的 summary 及覆盖的消息范围存入数据库，支持后续查询
+- 涉及位置：后端数据库层（新增 summaries 表）
+- 数据结构：见"数据需求"部分
+- 交互流程：
+  1. Compaction 完成后，将以下数据写入 summaries 表：
+     - session_id：当前 Session ID
+     - covered_start_message_id：被压缩的第一条消息 ID
+     - covered_end_message_id：被压缩的最后一条消息 ID
+     - summary_text：LLM 生成的摘要文本
+     - created_at：压缩发生时间
+  2. 同一 Session 可有多条 summary 记录（随着对话继续增长而多次触发）
+  3. 构建消息序列时取该 Session 最新的一条 summary（最后创建）
+- 验收标准：
+  - Summary 成功写入数据库后，日志确认写入行数 = 1
+  - 数据库中可查询到 session_id 对应的所有 summary 记录
+  - 数据库 schema 版本号从 v1 升至 v2（触发 migration）
+
+##### F2.5 安全保障：多轮压缩
+
+- 描述：压缩后若 token 用量仍超过阈值，再次触发压缩，直至 token 用量低于阈值或无法继续压缩
+- 涉及位置：后端 Agent 服务层（compaction 循环逻辑）
+- 交互流程：
+  1. 第一次 compaction 完成后，重新估算 token 用量
+  2. 若仍超过 max_tokens * 0.6，检查是否还有可压缩空间（当前 summary 之后的消息数 > 3）
+  3. 若有可压缩空间，再次触发 compaction（基于上一次 compaction 的结果继续压缩更旧的内容）
+  4. 若无可压缩空间（消息极少），但仍超限：截断最旧的消息（从消息序列中移除，不删除数据库记录），记录 WARN 日志
+  5. 循环至 token 用量 < max_tokens * 0.9（留出 10% 余量用于本次请求的输出）
+- 验收标准：
+  - 极端情况下（超长单条消息），系统不崩溃，以 WARN 日志记录截断事件
+  - 多轮压缩循环不超过 5 次（防止无限循环），超过时强制截断并告警
+  - 每次循环后 token 估算值有所下降（可测）
+
+**UI 设计要求**
+
+Memory Compaction 为纯后端后台行为，无 UI 变更。用户无感知，压缩过程不显示 loading 状态，不中断对话流。
+
+以下为日志可观测性要求（方便调试）：
+
+- 触发 compaction 时：`[Compaction] Triggered. Session: {id}, estimated tokens: {n}, max_tokens: {m}, threshold: {m*0.6}`
+- 压缩完成时：`[Compaction] Done. Covered messages: {start_id} to {end_id}. Summary length: {chars} chars.`
+- 多轮压缩时：`[Compaction] Round {n}: re-estimating after compaction.`
+- 失败时：`[Compaction] Failed. Error: {message}. Skipping compaction this iteration.`
+
+**数据需求**
+
+新增 summaries 表（数据库 schema v2）：
+
+```sql
+CREATE TABLE summaries (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id   TEXT    NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  covered_start_message_id TEXT NOT NULL,  -- 覆盖范围起始消息 ID（ULID）
+  covered_end_message_id   TEXT NOT NULL,  -- 覆盖范围结束消息 ID（ULID）
+  summary_text TEXT    NOT NULL,           -- LLM 生成的摘要内容
+  created_at   TEXT    NOT NULL            -- ISO 8601 时间戳
+);
+
+CREATE INDEX idx_summaries_session_id ON summaries(session_id);
+```
+
+数据库 schema 迁移：schema_version 从 1 升至 2，migration 在应用启动时自动执行。
+
+**业务规则**
+
+1. 触发阈值：estimated_tokens >= max_tokens * 0.6 时触发
+2. Token 估算：采用 `Math.ceil(totalChars / 4)` 近似方法，其中 totalChars 为所有消息内容（含 system prompt）的字符总数
+3. 压缩范围：最新 summary 之后的所有消息中，除最后 3 条外的全部消息（若无 summary，则所有消息除最后 3 条）
+4. 保留消息数下限：至少保留 3 条消息不被压缩（即使消息总数 <= 3，也不触发压缩）
+5. Summary 调用使用当前 Session 的模型，与正常对话使用相同的 provider/model 配置
+6. Compaction 为同步阻塞操作：在当前 iteration 发送 LLM 请求之前完成，对话正常继续
+
+**边界情况**
+
+| 场景 | 处理方式 |
+|------|---------|
+| 消息总数 <= 3 条，仍超限 | 跳过压缩，直接发送，记录 WARN（极端情况，单条消息极长） |
+| Compaction LLM 调用失败 | 记录 ERROR 日志，跳过本次压缩，继续正常对话 |
+| 多轮压缩超过 5 次 | 强制截断最旧消息（内存层面截断，不删除数据库），记录 WARN |
+| 新 Session 首条消息超限 | 不压缩，直接发送，记录 WARN（用户输入本身超长） |
+| summary 写入数据库失败 | 回滚，记录 ERROR，本次 compaction 视为失败，继续正常对话 |
+
+**验收标准（整体可测试指标）**
+
+1. 构造一个 max_tokens=1000 的测试模型，发送若干消息使 token 估算超过 600，验证 compaction 被触发（日志可见）
+2. Compaction 触发后，数据库 summaries 表中出现新记录，session_id 正确，covered 范围合理
+3. 后续 iteration 构建的 LLM 消息序列中，summary reminder 出现在第一条非 system 消息位置
+4. 被 summary 覆盖但保留的最后 3 条消息，仍出现在发送给 LLM 的序列中
+5. 正常对话（token < 60%）时，LLM 消息序列与 v0.1 一致（无 summary 插入）
+6. compaction 失败（模拟 LLM 返回错误）时，对话不崩溃，继续正常进行
+7. 数据库 schema_version = 2，summaries 表存在，索引存在
+
+---
+
+### 用户交互变化说明
+
+v0.2 的两个功能均为后端透明改造，用户可感知的变化：
+
+1. **AI 对话风格变化**：AI 的初始行为和自我定位将更接近通用助手，不再出现类似"我是 Claude Code CLI"等特定工具定位描述。工具调用能力和行为不变。
+
+2. **长对话稳定性提升**：之前长对话可能因超出模型上下文窗口而报错；v0.2 后，超长对话会自动进行后台压缩，用户无需关心，对话可持续进行。
+
+无新增页面、无 UI 布局变化、无用户需要学习的新操作。
+
+---
+
+### 数据持久化变化
+
+#### 新增 summaries 表
+
+详见 F2.4 数据需求部分。
+
+#### schema migration
+
+| 版本 | 说明 |
+|------|------|
+| v1 | v0.1 初始 schema（providers, models, sessions, messages, schema_migrations） |
+| v2 | v0.2 新增 summaries 表及索引 |
+
+Migration SQL（v1 → v2）：
+
+```sql
+CREATE TABLE summaries (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id   TEXT    NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  covered_start_message_id TEXT NOT NULL,
+  covered_end_message_id   TEXT NOT NULL,
+  summary_text TEXT    NOT NULL,
+  created_at   TEXT    NOT NULL
+);
+
+CREATE INDEX idx_summaries_session_id ON summaries(session_id);
+```
+
+---
+
+### 功能优先级
+
+| 功能 | 优先级 | 说明 |
+|------|--------|------|
+| F1 System Prompt 通用化 | P0 | 影响所有新对话，改动范围小，必须先完成 |
+| F2 Memory Compaction | P0 | 核心新功能，完整实现（含持久化、安全保障） |
+
+---
+
+### 非功能需求（v0.2 增量）
+
+- **性能**：Compaction 调用（LLM 请求）不阻塞用户界面，在后端同步完成后再继续 Agent Loop，总耗时在同一 iteration 内，用户感知为"本次响应稍慢"（可接受）
+- **可观测性**：Compaction 触发、完成、失败均有完整日志（见 UI 设计要求中的日志格式）
+- **安全性**：Compaction 调用使用的 API Key 与正常对话相同，无额外风险
+
+---
+
+**文档状态**: 待确认
+**创建时间**: 2026-02-19
+**创建者**: PRD Agent
+**版本**: 2.0
